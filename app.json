@@ -1,0 +1,25 @@
+{
+  "expo": {
+    "name": "MealSwipe",
+    "slug": "mealswipe",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.yourname.mealswipe"
+    },
+    "android": {
+      "package": "com.yourname.mealswipe"
+    },
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "MealSwipe uses receipt photos to help record grocery purchases.",
+          "cameraPermission": "MealSwipe uses your camera to photograph grocery receipts."
+        }
+      ]
+    ]
+  }
+}
