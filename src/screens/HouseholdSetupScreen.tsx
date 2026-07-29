@@ -55,7 +55,7 @@ export function HouseholdSetupScreen({
       Alert.alert(
         'Family created',
         household?.invite_code
-          ? `Your invite code is ${household.invite_code}. You can share it with your family.`
+          ? `Your invite code is ${household.invite_code}. Share it only with people you want to join your family.`
           : 'Your MealSwipe family has been created.',
         [
           {
@@ -93,7 +93,7 @@ export function HouseholdSetupScreen({
     try {
       setLoading(true);
 
-      const { error } = await supabase.rpc('join_household', {
+      const { data, error } = await supabase.rpc('join_household', {
         household_invite_code: cleanCode,
       });
 
@@ -102,9 +102,13 @@ export function HouseholdSetupScreen({
         return;
       }
 
+      const household = Array.isArray(data) ? data[0] : data;
+
       Alert.alert(
         'Family joined',
-        'You now share the household pantry, expenses and receipts.',
+        household?.name
+          ? `You joined ${household.name}.`
+          : 'You now share the household pantry, expenses and receipts.',
         [
           {
             text: 'Continue',
@@ -125,10 +129,21 @@ export function HouseholdSetupScreen({
   }
 
   async function signOut() {
-    const { error } = await supabase.auth.signOut();
+    try {
+      setLoading(true);
 
-    if (error) {
-      Alert.alert('Unable to sign out', error.message);
+      const { error } = await supabase.auth.signOut();
+
+      if (error) {
+        Alert.alert('Unable to sign out', error.message);
+      }
+    } catch {
+      Alert.alert(
+        'Connection problem',
+        'MealSwipe could not sign you out. Please try again.',
+      );
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -163,10 +178,10 @@ export function HouseholdSetupScreen({
 
           {mode === 'choose' ? (
             <View style={styles.card}>
-              <Text style={styles.cardTitle}>How would you like to begin?</Text>
+              <Text style={styles.cardTitle}>Choose how to begin</Text>
 
               <Text style={styles.cardDescription}>
-                Create a new family if you are setting up MealSwipe for your
+                Create a new family when you are setting up MealSwipe for your
                 household.
               </Text>
 
@@ -183,11 +198,12 @@ export function HouseholdSetupScreen({
               </View>
 
               <Text style={styles.cardDescription}>
-                Join an existing family using the code shared by its owner.
+                Join an existing family using the private code shared by its
+                owner.
               </Text>
 
               <Button
-                title="Join with Invite Code"
+                title="Join Existing Family"
                 onPress={() => setMode('join')}
                 kind="secondary"
                 disabled={loading}
@@ -200,7 +216,7 @@ export function HouseholdSetupScreen({
               <Text style={styles.cardTitle}>Create your family</Text>
 
               <Text style={styles.cardDescription}>
-                Choose a name your household will recognize.
+                Choose a name everyone in your household will recognize.
               </Text>
 
               <Field
@@ -210,12 +226,16 @@ export function HouseholdSetupScreen({
                 autoCapitalize="words"
                 autoCorrect={false}
                 editable={!loading}
-                onSubmitEditing={createHousehold}
+                onSubmitEditing={() => {
+                  void createHousehold();
+                }}
               />
 
               <Button
                 title={loading ? 'Creating…' : 'Create Family'}
-                onPress={createHousehold}
+                onPress={() => {
+                  void createHousehold();
+                }}
                 disabled={loading}
               />
 
@@ -233,25 +253,28 @@ export function HouseholdSetupScreen({
               <Text style={styles.cardTitle}>Join your family</Text>
 
               <Text style={styles.cardDescription}>
-                Enter the 6-character invite code sent by your family owner.
+                Enter the six-character invite code shared by the family
+                owner.
               </Text>
 
               <Field
                 value={inviteCode}
-                onChangeText={(value) =>
+                onChangeText={(value) => {
                   setInviteCode(
                     value
                       .replace(/[^a-zA-Z0-9]/g, '')
                       .toUpperCase()
                       .slice(0, 6),
-                  )
-                }
+                  );
+                }}
                 placeholder="A7K9P2"
                 autoCapitalize="characters"
                 autoCorrect={false}
                 maxLength={6}
                 editable={!loading}
-                onSubmitEditing={joinHousehold}
+                onSubmitEditing={() => {
+                  void joinHousehold();
+                }}
               />
 
               <Text style={styles.codePreview}>
@@ -260,7 +283,9 @@ export function HouseholdSetupScreen({
 
               <Button
                 title={loading ? 'Joining…' : 'Join Family'}
-                onPress={joinHousehold}
+                onPress={() => {
+                  void joinHousehold();
+                }}
                 disabled={loading}
               />
 
@@ -274,8 +299,10 @@ export function HouseholdSetupScreen({
           ) : null}
 
           <Button
-            title="Sign Out"
-            onPress={signOut}
+            title={loading ? 'Please wait…' : 'Sign Out'}
+            onPress={() => {
+              void signOut();
+            }}
             kind="ghost"
             disabled={loading}
           />
