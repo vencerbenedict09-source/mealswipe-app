@@ -8,3 +8,5 @@ web-build
 *.key
 *.mobileprovision
 .expo/
+.env
+.env.local

@@ -96,7 +96,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const pantry = [...s.pantry];
       draft.items.filter(item => item.addToPantry).forEach(item => {
         const existingIndex = pantry.findIndex(p => p.name.trim().toLowerCase() === item.name.trim().toLowerCase() && p.unit.toLowerCase() === item.unit.toLowerCase());
-        if (existingIndex >= 0) pantry[existingIndex] = { ...pantry[existingIndex], quantity: pantry[existingIndex].quantity + item.quantity };
+        if (existingIndex >= 0) {
+  const existingItem = pantry[existingIndex];
+
+  if (existingItem) {
+    pantry[existingIndex] = {
+      ...existingItem,
+      quantity: existingItem.quantity + item.quantity,
+    };
+  }
+}
         else pantry.push({ id: makeId(), name: item.name.trim(), quantity: item.quantity, unit: item.unit.trim() || 'item', lowAt: Math.max(1, item.quantity * 0.25) });
       });
       const expense: Expense = { id: makeId(), store: draft.store.trim() || 'Grocery Store', date: draft.date, amount: draft.total, receiptUri, items: draft.items, note: `${draft.items.length} receipt items` };
