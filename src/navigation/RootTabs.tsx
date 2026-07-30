@@ -16,7 +16,7 @@ import { HomeScreen } from '../screens/HomeScreen';
 import { PantryScreen } from '../screens/PantryScreen';
 import { PlanScreen } from '../screens/PlanScreen';
 import { SettingsScreen } from '../screens/SettingsScreen';
-import { VoteScreen } from '../screens/VoteScreen';
+import { WeeklyVoteScreen } from '../screens/WeeklyVoteScreen';
 import { RecipesStack } from './RecipesStack';
 
 const Tab = createBottomTabNavigator();
@@ -85,8 +85,9 @@ export function RootTabs() {
 
       <Tab.Screen
         name="Vote"
-        component={VoteScreen}
+        component={WeeklyVoteScreen}
         options={{
+          title: 'Weekly Vote',
           tabBarIcon: tabIcon('V'),
         }}
       />
