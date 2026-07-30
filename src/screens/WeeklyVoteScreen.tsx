@@ -16,10 +16,15 @@ import {
 } from 'react-native';
 
 import {
+  Button,
   Card,
   colors,
 } from '../components/UI';
 import { supabase } from '../lib/supabase';
+import {
+  calculateWeeklyPlanWinners,
+  finalizeWeeklyPlan,
+} from '../services/weeklyPlanFinalizeService';
 import {
   RecipeVote,
   WeeklyPlanDay,
@@ -38,6 +43,12 @@ const DAY_NAMES = [
   'Saturday',
   'Sunday',
 ];
+
+type LeaderResult = {
+  leader: WeeklyVoteRecipe | null;
+  leaderCount: number;
+  tied: boolean;
+};
 
 function formatWeekStart(dateValue: string) {
   const [yearText, monthText, dayText] =
@@ -78,23 +89,16 @@ function getVotesForRecipe(
   );
 }
 
-type LeaderResult = {
-  leader: WeeklyVoteRecipe | null;
-  leaderCount: number;
-  tied: boolean;
-};
-
 function getLeader(
   day: WeeklyPlanDay,
   recipes: WeeklyVoteRecipe[],
   votes: RecipeVote[],
 ): LeaderResult {
-
   let leader: WeeklyVoteRecipe | null = null;
   let leaderCount = 0;
   let tied = false;
 
-  recipes.forEach((recipe) => {
+  for (const recipe of recipes) {
     const count = getVotesForRecipe(
       votes,
       day.id,
@@ -105,13 +109,13 @@ function getLeader(
       leader = recipe;
       leaderCount = count;
       tied = false;
-      return;
+      continue;
     }
 
     if (count > 0 && count === leaderCount) {
       tied = true;
     }
-  });
+  }
 
   return {
     leader,
@@ -130,6 +134,9 @@ export function WeeklyVoteScreen() {
 
   const [savingVoteKey, setSavingVoteKey] =
     useState<string | null>(null);
+
+  const [finalizing, setFinalizing] =
+    useState(false);
 
   const loadVoting = useCallback(
     async (showRefreshIndicator = false) => {
@@ -200,9 +207,28 @@ export function WeeklyVoteScreen() {
       )
       .subscribe();
 
+    const planChannel = supabase
+      .channel(
+        `weekly-plan-${votingData.plan.id}`,
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'weekly_plans',
+          filter: `id=eq.${votingData.plan.id}`,
+        },
+        () => {
+          void loadVoting();
+        },
+      )
+      .subscribe();
+
     return () => {
       void supabase.removeChannel(voteChannel);
       void supabase.removeChannel(dayChannel);
+      void supabase.removeChannel(planChannel);
     };
   }, [votingData?.plan.id, loadVoting]);
 
@@ -219,6 +245,45 @@ export function WeeklyVoteScreen() {
     );
   }, [votingData]);
 
+  const finalizationPreview = useMemo(() => {
+    if (!votingData) {
+      return null;
+    }
+
+    return calculateWeeklyPlanWinners({
+      plan: votingData.plan,
+      days: votingData.days,
+      recipes: visibleRecipes,
+      votes: votingData.votes,
+    });
+  }, [votingData, visibleRecipes]);
+
+  const daysWithoutVotes = useMemo(() => {
+    if (!finalizationPreview) {
+      return [];
+    }
+
+    return finalizationPreview.days.filter(
+      (day) => day.voteCount === 0,
+    );
+  }, [finalizationPreview]);
+
+  const tiedDays = useMemo(() => {
+    if (!finalizationPreview) {
+      return [];
+    }
+
+    return finalizationPreview.days.filter(
+      (day) => day.tied,
+    );
+  }, [finalizationPreview]);
+
+  const canFinalize =
+    Boolean(votingData) &&
+    !votingData?.plan.is_locked &&
+    daysWithoutVotes.length === 0 &&
+    tiedDays.length === 0;
+
   async function toggleVote(
     day: WeeklyPlanDay,
     recipe: WeeklyVoteRecipe,
@@ -230,7 +295,7 @@ export function WeeklyVoteScreen() {
     if (votingData.plan.is_locked) {
       Alert.alert(
         'Voting closed',
-        'This weekly plan has already been locked.',
+        'This weekly plan has already been finalized.',
       );
       return;
     }
@@ -269,6 +334,94 @@ export function WeeklyVoteScreen() {
     }
   }
 
+  async function handleFinalize() {
+    if (!votingData) {
+      return;
+    }
+
+    try {
+      setFinalizing(true);
+
+      await finalizeWeeklyPlan({
+        plan: votingData.plan,
+        days: votingData.days,
+        recipes: visibleRecipes,
+        votes: votingData.votes,
+      });
+
+      await loadVoting();
+
+      Alert.alert(
+        'Weekly plan finalized',
+        'The winning meal for every day has been saved. Voting is now closed.',
+      );
+    } catch (error) {
+      Alert.alert(
+        'Unable to finalize weekly plan',
+        error instanceof Error
+          ? error.message
+          : 'MealSwipe could not finalize the weekly plan.',
+      );
+    } finally {
+      setFinalizing(false);
+    }
+  }
+
+  function confirmFinalize() {
+    if (!votingData) {
+      return;
+    }
+
+    if (daysWithoutVotes.length > 0) {
+      const dayNames = daysWithoutVotes
+        .map(
+          (day) =>
+            DAY_NAMES[day.dayOfWeek - 1] ??
+            `Day ${day.dayOfWeek}`,
+        )
+        .join(', ');
+
+      Alert.alert(
+        'More votes required',
+        `At least one recipe must receive a vote for: ${dayNames}.`,
+      );
+      return;
+    }
+
+    if (tiedDays.length > 0) {
+      const dayNames = tiedDays
+        .map(
+          (day) =>
+            DAY_NAMES[day.dayOfWeek - 1] ??
+            `Day ${day.dayOfWeek}`,
+        )
+        .join(', ');
+
+      Alert.alert(
+        'Ties must be resolved',
+        `There is currently a tie for: ${dayNames}. Change the votes before finalizing.`,
+      );
+      return;
+    }
+
+    Alert.alert(
+      'Finalize weekly plan?',
+      'The current winners will be assigned to Monday through Sunday, and voting will be locked.',
+      [
+        {
+          text: 'Cancel',
+          style: 'cancel',
+        },
+        {
+          text: 'Finalize',
+          onPress: () => {
+            void handleFinalize();
+          },
+        },
+      ],
+    );
+  }
+
   if (loading) {
     return (
       <View style={styles.loadingContainer}>
@@ -292,8 +445,8 @@ export function WeeklyVoteScreen() {
         </Text>
 
         <Text style={styles.errorText}>
-          Pull down to try loading the weekly vote
-          again.
+          Return to this tab to try loading the
+          weekly vote again.
         </Text>
       </View>
     );
@@ -320,17 +473,30 @@ export function WeeklyVoteScreen() {
         {formatWeekStart(votingData.weekStart)}.
       </Text>
 
-      <Card>
-        <Text style={styles.instructionsTitle}>
-          How voting works
-        </Text>
+      {votingData.plan.is_locked ? (
+        <Card>
+          <Text style={styles.lockedTitle}>
+            Weekly plan finalized
+          </Text>
 
-        <Text style={styles.instructionsText}>
-          Tap Vote for every recipe you would be
-          happy to eat on that day. Tap it again to
-          remove your vote.
-        </Text>
-      </Card>
+          <Text style={styles.lockedText}>
+            Voting is closed. The winning meals are
+            ready to appear in the Plan tab.
+          </Text>
+        </Card>
+      ) : (
+        <Card>
+          <Text style={styles.instructionsTitle}>
+            How voting works
+          </Text>
+
+          <Text style={styles.instructionsText}>
+            Tap Vote for every recipe you would be
+            happy to eat on that day. Tap Voted to
+            remove your vote.
+          </Text>
+        </Card>
+      )}
 
       {visibleRecipes.length === 0 ? (
         <Card>
@@ -367,7 +533,14 @@ export function WeeklyVoteScreen() {
                 </Text>
 
                 {leader && leaderCount > 0 ? (
-                  <Text style={styles.leaderText}>
+                  <Text
+                    style={[
+                      styles.leaderText,
+                      tied
+                        ? styles.tieText
+                        : undefined,
+                    ]}
+                  >
                     {tied
                       ? `Tie at ${leaderCount}`
                       : `Leader: ${leader.name}`}
@@ -453,7 +626,8 @@ export function WeeklyVoteScreen() {
                             hasUserVoted
                               ? styles.voteButtonSelected
                               : undefined,
-                            isSaving
+                            isSaving ||
+                            votingData.plan.is_locked
                               ? styles.voteButtonDisabled
                               : undefined,
                           ]}
@@ -463,7 +637,10 @@ export function WeeklyVoteScreen() {
                               recipe,
                             );
                           }}
-                          disabled={isSaving}
+                          disabled={
+                            isSaving ||
+                            votingData.plan.is_locked
+                          }
                         >
                           <Text
                             style={[
@@ -474,11 +651,15 @@ export function WeeklyVoteScreen() {
                                 : undefined,
                             ]}
                           >
-                            {isSaving
-                              ? 'Saving…'
-                              : hasUserVoted
+                            {votingData.plan.is_locked
+                              ? hasUserVoted
                                 ? 'Voted'
-                                : 'Vote'}
+                                : 'Closed'
+                              : isSaving
+                                ? 'Saving…'
+                                : hasUserVoted
+                                  ? 'Voted'
+                                  : 'Vote'}
                           </Text>
                         </Pressable>
                       </View>
@@ -490,6 +671,51 @@ export function WeeklyVoteScreen() {
           );
         })
       )}
+
+      {!votingData.plan.is_locked &&
+      visibleRecipes.length > 0 ? (
+        <View style={styles.finalizeSection}>
+          <Card>
+            <Text style={styles.finalizeTitle}>
+              Finalize next week
+            </Text>
+
+            {daysWithoutVotes.length > 0 ? (
+              <Text style={styles.warningText}>
+                Every day needs at least one vote.
+              </Text>
+            ) : null}
+
+            {tiedDays.length > 0 ? (
+              <Text style={styles.warningText}>
+                Resolve all tied days before
+                finalizing.
+              </Text>
+            ) : null}
+
+            {canFinalize ? (
+              <Text style={styles.readyText}>
+                Every day has one clear winner.
+              </Text>
+            ) : null}
+
+            <Button
+              title={
+                finalizing
+                  ? 'Finalizing weekly plan…'
+                  : 'Finalize weekly plan'
+              }
+              onPress={confirmFinalize}
+              disabled={finalizing}
+              kind={
+                canFinalize
+                  ? undefined
+                  : 'secondary'
+              }
+            />
+          </Card>
+        </View>
+      ) : null}
     </ScrollView>
   );
 }
@@ -549,6 +775,17 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     marginTop: 5,
   },
+  lockedTitle: {
+    color: '#111827',
+    fontSize: 18,
+    fontWeight: '900',
+  },
+  lockedText: {
+    color: colors.muted,
+    fontSize: 14,
+    lineHeight: 20,
+    marginTop: 5,
+  },
   dayHeadingRow: {
     flexDirection: 'row',
     alignItems: 'flex-end',
@@ -568,6 +805,9 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '900',
     textAlign: 'right',
+  },
+  tieText: {
+    color: '#B45309',
   },
   noVotesText: {
     color: colors.muted,
@@ -640,4 +880,27 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     marginTop: 5,
   },
-});
+  finalizeSection: {
+    marginTop: 24,
+  },
+  finalizeTitle: {
+    color: '#111827',
+    fontSize: 20,
+    fontWeight: '900',
+    marginBottom: 6,
+  },
+  warningText: {
+    color: '#B45309',
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '700',
+    marginBottom: 5,
+  },
+  readyText: {
+    color: '#166534',
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '800',
+    marginBottom: 8,
+  },
+})
