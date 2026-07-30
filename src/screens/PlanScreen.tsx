@@ -20,6 +20,11 @@ import {
 } from '../components/UI';
 import { supabase } from '../lib/supabase';
 import {
+  ShoppingListData,
+  ShoppingListIngredient,
+  loadShoppingList,
+} from '../services/shoppingListService';
+import {
   WeeklyVotingData,
   loadWeeklyVotingData,
 } from '../services/weeklyPlanService';
@@ -61,9 +66,137 @@ function formatWeekStart(dateValue: string) {
   });
 }
 
+function formatQuantity(quantity: number) {
+  if (Number.isInteger(quantity)) {
+    return quantity.toString();
+  }
+
+  return quantity
+    .toFixed(2)
+    .replace(/\.?0+$/, '');
+}
+
+function formatQuantityWithUnit(
+  quantity: number,
+  unitName: string | null,
+) {
+  const formattedQuantity =
+    formatQuantity(quantity);
+
+  if (!unitName) {
+    return formattedQuantity;
+  }
+
+  return `${formattedQuantity} ${unitName}`;
+}
+
+function ShoppingItem({
+  item,
+  isLast,
+}: {
+  item: ShoppingListIngredient;
+  isLast: boolean;
+}) {
+  return (
+    <View
+      style={[
+        styles.shoppingItem,
+        !isLast
+          ? styles.shoppingItemBorder
+          : undefined,
+      ]}
+    >
+      <View style={styles.shoppingItemHeading}>
+        <View style={styles.shoppingItemContent}>
+          <Text style={styles.ingredientName}>
+            {item.ingredientName}
+          </Text>
+
+          <Text style={styles.recipeNames}>
+            Used for {item.recipeNames.join(', ')}
+          </Text>
+        </View>
+
+        <View
+          style={[
+            styles.shoppingStatusBadge,
+            item.isAvailableInPantry
+              ? styles.availableBadge
+              : styles.buyBadge,
+          ]}
+        >
+          <Text
+            style={[
+              styles.shoppingStatusText,
+              item.isAvailableInPantry
+                ? styles.availableBadgeText
+                : styles.buyBadgeText,
+            ]}
+          >
+            {item.isAvailableInPantry
+              ? 'HAVE'
+              : 'BUY'}
+          </Text>
+        </View>
+      </View>
+
+      <View style={styles.quantityGrid}>
+        <View style={styles.quantityColumn}>
+          <Text style={styles.quantityLabel}>
+            Required
+          </Text>
+
+          <Text style={styles.quantityValue}>
+            {formatQuantityWithUnit(
+              item.requiredQuantity,
+              item.unitName,
+            )}
+          </Text>
+        </View>
+
+        <View style={styles.quantityColumn}>
+          <Text style={styles.quantityLabel}>
+            Pantry
+          </Text>
+
+          <Text style={styles.quantityValue}>
+            {formatQuantityWithUnit(
+              item.pantryQuantity,
+              item.unitName,
+            )}
+          </Text>
+        </View>
+
+        <View style={styles.quantityColumn}>
+          <Text style={styles.quantityLabel}>
+            To buy
+          </Text>
+
+          <Text
+            style={[
+              styles.quantityValue,
+              item.quantityToBuy > 0
+                ? styles.quantityToBuy
+                : styles.quantityCovered,
+            ]}
+          >
+            {formatQuantityWithUnit(
+              item.quantityToBuy,
+              item.unitName,
+            )}
+          </Text>
+        </View>
+      </View>
+    </View>
+  );
+}
+
 export function PlanScreen() {
   const [planData, setPlanData] =
     useState<WeeklyVotingData | null>(null);
+
+  const [shoppingData, setShoppingData] =
+    useState<ShoppingListData | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] =
@@ -76,9 +209,14 @@ export function PlanScreen() {
       }
 
       try {
-        const data = await loadWeeklyVotingData();
+        const [weeklyPlan, shoppingList] =
+          await Promise.all([
+            loadWeeklyVotingData(),
+            loadShoppingList(),
+          ]);
 
-        setPlanData(data);
+        setPlanData(weeklyPlan);
+        setShoppingData(shoppingList);
       } catch (error) {
         Alert.alert(
           'Unable to load weekly plan',
@@ -99,7 +237,10 @@ export function PlanScreen() {
   }, [loadPlan]);
 
   useEffect(() => {
-    if (!planData?.plan.id) {
+    if (
+      !planData?.plan.id ||
+      !planData.householdId
+    ) {
       return;
     }
 
@@ -139,11 +280,54 @@ export function PlanScreen() {
       )
       .subscribe();
 
+    const pantryChannel = supabase
+      .channel(
+        `plan-screen-pantry-${planData.householdId}`,
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'pantry_items',
+          filter: `household_id=eq.${planData.householdId}`,
+        },
+        () => {
+          void loadPlan();
+        },
+      )
+      .subscribe();
+
+    const ingredientChannel = supabase
+      .channel(
+        `plan-screen-recipe-ingredients-${planData.plan.id}`,
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'recipe_ingredient_items',
+        },
+        () => {
+          void loadPlan();
+        },
+      )
+      .subscribe();
+
     return () => {
       void supabase.removeChannel(dayChannel);
       void supabase.removeChannel(planChannel);
+      void supabase.removeChannel(pantryChannel);
+      void supabase.removeChannel(
+        ingredientChannel,
+      );
     };
-  }, [planData?.plan.id, loadPlan]);
+  }, [
+    planData?.plan.id,
+    planData?.householdId,
+    loadPlan,
+  ]);
 
   const sortedDays = useMemo(() => {
     if (!planData) {
@@ -163,6 +347,26 @@ export function PlanScreen() {
     ).length;
   }, [sortedDays]);
 
+  const itemsToBuy = useMemo(() => {
+    if (!shoppingData) {
+      return [];
+    }
+
+    return shoppingData.items.filter(
+      (item) => item.quantityToBuy > 0,
+    );
+  }, [shoppingData]);
+
+  const pantryCoveredItems = useMemo(() => {
+    if (!shoppingData) {
+      return [];
+    }
+
+    return shoppingData.items.filter(
+      (item) => item.isAvailableInPantry,
+    );
+  }, [shoppingData]);
+
   if (loading) {
     return (
       <View style={styles.centeredContainer}>
@@ -178,7 +382,7 @@ export function PlanScreen() {
     );
   }
 
-  if (!planData) {
+  if (!planData || !shoppingData) {
     return (
       <View style={styles.centeredContainer}>
         <Text style={styles.errorTitle}>
@@ -186,8 +390,8 @@ export function PlanScreen() {
         </Text>
 
         <Text style={styles.errorText}>
-          Pull down on this screen later to try
-          loading the plan again.
+          Return to this tab to try loading the plan
+          again.
         </Text>
       </View>
     );
@@ -254,6 +458,10 @@ export function PlanScreen() {
         </View>
       </Card>
 
+      <Text style={styles.sectionTitle}>
+        Meals
+      </Text>
+
       <View style={styles.daysContainer}>
         {sortedDays.map((day) => {
           const dayName =
@@ -315,30 +523,119 @@ export function PlanScreen() {
         })}
       </View>
 
-      {planData.plan.is_locked ? (
-        <Card>
-          <Text style={styles.nextStepTitle}>
-            Next step
+      <View style={styles.shoppingHeadingRow}>
+        <View style={styles.shoppingHeadingContent}>
+          <Text style={styles.sectionTitle}>
+            Shopping List
           </Text>
 
-          <Text style={styles.nextStepText}>
-            MealSwipe can now combine the ingredients
-            from these seven meals and create one
-            shopping list.
+          <Text style={styles.sectionSubtitle}>
+            Calculated from your meal plan and
+            pantry.
+          </Text>
+        </View>
+
+        <View style={styles.itemCountBadge}>
+          <Text style={styles.itemCountText}>
+            {itemsToBuy.length}
+          </Text>
+        </View>
+      </View>
+
+      {!planData.plan.is_locked ? (
+        <Card>
+          <Text style={styles.emptyShoppingTitle}>
+            Finalize the weekly plan first
+          </Text>
+
+          <Text style={styles.emptyShoppingText}>
+            MealSwipe will generate the shopping
+            list after the winning meals are saved.
+          </Text>
+        </Card>
+      ) : shoppingData.items.length === 0 ? (
+        <Card>
+          <Text style={styles.emptyShoppingTitle}>
+            No recipe ingredients found
+          </Text>
+
+          <Text style={styles.emptyShoppingText}>
+            Add ingredients to the recipes in this
+            weekly plan, then return here.
           </Text>
         </Card>
       ) : (
-        <Card>
-          <Text style={styles.nextStepTitle}>
-            Finish voting first
-          </Text>
+        <>
+          {itemsToBuy.length > 0 ? (
+            <Card>
+              <Text style={styles.cardSectionTitle}>
+                Need to buy
+              </Text>
 
-          <Text style={styles.nextStepText}>
-            Open the Weekly Vote tab, choose a clear
-            winner for every day, and finalize the
-            plan.
-          </Text>
-        </Card>
+              <Text style={styles.cardSectionText}>
+                These quantities remain after
+                subtracting your pantry stock.
+              </Text>
+
+              <View style={styles.shoppingItems}>
+                {itemsToBuy.map(
+                  (item, index) => (
+                    <ShoppingItem
+                      key={item.key}
+                      item={item}
+                      isLast={
+                        index ===
+                        itemsToBuy.length - 1
+                      }
+                    />
+                  ),
+                )}
+              </View>
+            </Card>
+          ) : (
+            <Card>
+              <Text style={styles.completeTitle}>
+                Your pantry covers everything
+              </Text>
+
+              <Text style={styles.completeText}>
+                You already have all ingredients
+                required for this weekly plan.
+              </Text>
+            </Card>
+          )}
+
+          {pantryCoveredItems.length > 0 ? (
+            <View style={styles.coveredSection}>
+              <Card>
+                <Text style={styles.cardSectionTitle}>
+                  Already in pantry
+                </Text>
+
+                <Text style={styles.cardSectionText}>
+                  You do not need to purchase these
+                  ingredients.
+                </Text>
+
+                <View style={styles.shoppingItems}>
+                  {pantryCoveredItems.map(
+                    (item, index) => (
+                      <ShoppingItem
+                        key={item.key}
+                        item={item}
+                        isLast={
+                          index ===
+                          pantryCoveredItems.length -
+                            1
+                        }
+                      />
+                    ),
+                  )}
+                </View>
+              </Card>
+            </View>
+          ) : null}
+        </>
       )}
     </ScrollView>
   );
@@ -389,6 +686,18 @@ const styles = StyleSheet.create({
     marginTop: 5,
     marginBottom: 16,
   },
+  sectionTitle: {
+    color: '#111827',
+    fontSize: 24,
+    fontWeight: '900',
+    marginTop: 22,
+    marginBottom: 10,
+  },
+  sectionSubtitle: {
+    color: colors.muted,
+    fontSize: 13,
+    lineHeight: 18,
+  },
   summaryRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -435,8 +744,6 @@ const styles = StyleSheet.create({
   },
   daysContainer: {
     gap: 12,
-    marginTop: 18,
-    marginBottom: 18,
   },
   dayCard: {
     flexDirection: 'row',
@@ -490,15 +797,147 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     marginTop: 3,
   },
-  nextStepTitle: {
+  shoppingHeadingRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  shoppingHeadingContent: {
+    flex: 1,
+  },
+  itemCountBadge: {
+    minWidth: 38,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 19,
+    backgroundColor: '#FFF1ED',
+    marginBottom: 3,
+  },
+  itemCountText: {
+    color: colors.primary,
+    fontSize: 16,
+    fontWeight: '900',
+  },
+  emptyShoppingTitle: {
     color: '#111827',
     fontSize: 18,
     fontWeight: '900',
   },
-  nextStepText: {
+  emptyShoppingText: {
     color: colors.muted,
     fontSize: 14,
     lineHeight: 20,
     marginTop: 5,
+  },
+  completeTitle: {
+    color: '#166534',
+    fontSize: 18,
+    fontWeight: '900',
+  },
+  completeText: {
+    color: colors.muted,
+    fontSize: 14,
+    lineHeight: 20,
+    marginTop: 5,
+  },
+  cardSectionTitle: {
+    color: '#111827',
+    fontSize: 19,
+    fontWeight: '900',
+  },
+  cardSectionText: {
+    color: colors.muted,
+    fontSize: 13,
+    lineHeight: 18,
+    marginTop: 4,
+  },
+  shoppingItems: {
+    marginTop: 12,
+  },
+  shoppingItem: {
+    paddingVertical: 14,
+  },
+  shoppingItemBorder: {
+    borderBottomWidth: 1,
+    borderBottomColor: '#E5E7EB',
+  },
+  shoppingItemHeading: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+  },
+  shoppingItemContent: {
+    flex: 1,
+  },
+  ingredientName: {
+    color: '#111827',
+    fontSize: 17,
+    fontWeight: '900',
+  },
+  recipeNames: {
+    color: colors.muted,
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 3,
+  },
+  shoppingStatusBadge: {
+    minWidth: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+  },
+  buyBadge: {
+    backgroundColor: '#FEE2E2',
+  },
+  availableBadge: {
+    backgroundColor: '#DCFCE7',
+  },
+  shoppingStatusText: {
+    fontSize: 10,
+    fontWeight: '900',
+    letterSpacing: 0.6,
+  },
+  buyBadgeText: {
+    color: '#B91C1C',
+  },
+  availableBadgeText: {
+    color: '#166534',
+  },
+  quantityGrid: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 12,
+  },
+  quantityColumn: {
+    flex: 1,
+    borderRadius: 10,
+    backgroundColor: '#F9FAFB',
+    paddingHorizontal: 9,
+    paddingVertical: 9,
+  },
+  quantityLabel: {
+    color: colors.muted,
+    fontSize: 10,
+    fontWeight: '800',
+    textTransform: 'uppercase',
+  },
+  quantityValue: {
+    color: '#111827',
+    fontSize: 13,
+    fontWeight: '900',
+    marginTop: 3,
+  },
+  quantityToBuy: {
+    color: '#B91C1C',
+  },
+  quantityCovered: {
+    color: '#166534',
+  },
+  coveredSection: {
+    marginTop: 14,
   },
 });
