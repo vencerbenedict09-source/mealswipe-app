@@ -14,6 +14,7 @@ import { useApp } from '../context/AppContext';
 import { ExpensesScreen } from '../screens/ExpensesScreen';
 import { HomeScreen } from '../screens/HomeScreen';
 import { PantryScreen } from '../screens/PantryScreen';
+import { ShoppingListScreen } from '../screens/ShoppingListScreen';
 import { PlanScreen } from '../screens/PlanScreen';
 import { SettingsScreen } from '../screens/SettingsScreen';
 import { WeeklyVoteScreen } from '../screens/WeeklyVoteScreen';
@@ -99,6 +100,16 @@ export function RootTabs() {
           tabBarIcon: tabIcon('P'),
         }}
       />
+
+      <Tab.Screen
+  name="Shopping"
+  component={ShoppingListScreen}
+  options={{
+    title: 'Shopping List',
+    tabBarLabel: 'Shopping',
+    tabBarIcon: tabIcon('SL'),
+  }}
+/>
 
       <Tab.Screen
         name="Pantry"
